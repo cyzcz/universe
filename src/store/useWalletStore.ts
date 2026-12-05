@@ -73,7 +73,7 @@ export const useWalletStore = create<WalletStoreState & WalletStoreSelectors>()(
     },
     selectedTransaction: () => {
         const selectedId = get().selectedTransactionId;
-        return selectedId ? get().wallet_transactions.find((tx) => tx.id === selectedId) || null : null;
+        return selectedId != null ? get().wallet_transactions.find((tx) => tx.id === selectedId) || null : null;
     },
 }));
 

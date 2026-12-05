@@ -28,8 +28,13 @@ const removeXTMCryptoDecimals = (value: number) => {
     ** 12345678987654 => 12345678980000
 */
 const roundToTwoDecimals = (val: number, decimals = 6) => {
+    if (!Number.isFinite(val) || val === 0) return 0;
     if (decimals <= 2) return val;
-    return val - (val % Math.pow(10, decimals - 2));
+    const sign = Math.sign(val);
+    const abs = Math.abs(val);
+    const step = Math.pow(10, decimals - 2);
+    const result = sign * (abs - (abs % step));
+    return result === 0 ? 0 : result;
 };
 
 /**
@@ -40,17 +45,36 @@ const roundToTwoDecimals = (val: number, decimals = 6) => {
     ** 12345678987654 => 12340000000000
 */
 const roundCompactDecimals = (value: number, decimals = 6) => {
-    if (value < Math.pow(10, decimals - 2)) return 0;
-    if (value < Math.pow(10, decimals)) return roundToTwoDecimals(value, decimals);
+    if (!Number.isFinite(value) || value === 0) return 0;
+    const sign = Math.sign(value);
+    const abs = Math.abs(value);
+
+    if (decimals > 0) {
+        if (abs < Math.pow(10, decimals - 2)) return 0;
+        if (abs < Math.pow(10, decimals)) return roundToTwoDecimals(value, decimals);
+    }
 
     let unitIndex = 0;
-    let formattedValue = value;
+    let formattedValue = abs;
     while (formattedValue >= 1000) {
         formattedValue /= 1000;
         unitIndex++;
     }
-    formattedValue = Math.floor(formattedValue * 100) / 100;
-    return formattedValue * Math.pow(1000, unitIndex);
+
+    let truncated: number;
+    const flooredAbs = Math.floor(abs);
+    if (unitIndex === 0) {
+        truncated = Math.floor(abs * 100) / 100;
+    } else if (unitIndex <= 5 && Number.isSafeInteger(flooredAbs)) {
+        const step = Math.pow(10, 3 * unitIndex - 2);
+        truncated = flooredAbs - (flooredAbs % step);
+    } else {
+        formattedValue = Math.floor((formattedValue + 1e-12) * 100) / 100;
+        truncated = formattedValue * Math.pow(1000, unitIndex);
+    }
+
+    const result = sign * truncated;
+    return result === 0 ? 0 : result;
 };
 
 const SHARED_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
@@ -66,13 +90,14 @@ const formatPercent = (value = 0) => formatValue(value, { style: 'percent' });
 const formatXTMDecimals = (value: number) =>
     formatValue(removeXTMCryptoDecimals(value), {
         style: 'decimal',
-        minimumFractionDigits: value > 0 ? 6 : undefined,
+        minimumFractionDigits: value !== 0 ? 6 : undefined,
         maximumFractionDigits: undefined,
     });
 
 const formatXTMCompact = (value: number) => {
     const strippedValue = removeXTMCryptoDecimals(roundCompactDecimals(value));
-    const minimumFractionDigits = strippedValue > 1 && strippedValue % 1 === 0 ? 0 : 2;
+    const absStripped = Math.abs(strippedValue);
+    const minimumFractionDigits = absStripped > 1 && absStripped % 1 === 0 ? 0 : 2;
     const options: Intl.NumberFormatOptions = {
         minimumFractionDigits,
         notation: 'compact',
@@ -93,10 +118,10 @@ const formatDecimalCompact = (value: number) => formatValue(value);
 export function formatNumber(value: number, preset: FormatPreset): string {
     switch (preset) {
         case FormatPreset.COMPACT:
-            if (value < 10000) {
+            if (Math.abs(value) < 10000) {
                 return formatDecimalCompact(value);
             }
-            return formatValue(roundCompactDecimals(value), {
+            return formatValue(roundCompactDecimals(value, 0), {
                 notation: 'compact',
             });
         case FormatPreset.PERCENT:
@@ -131,44 +156,35 @@ const HASHRATE_BASE_UNITS: Record<MiningAlgorithm, 'G' | 'H'> = {
     [MiningAlgorithm.RandomX]: 'H',
 };
 
+const HASHRATE_PREFIXES = ['', 'k', 'M', 'G', 'T', 'P'] as const;
+
 export function formatHashrate(hashrate: number, joinUnit = true, algo = MiningAlgorithm.C29): Hashrate {
     const unit = HASHRATE_BASE_UNITS[algo];
-    const fixed = (val: number, dec = 2) => Number(val.toFixed(val >= 100 ? 1 : dec));
-    if (hashrate < 1000) {
+    if (!Number.isFinite(hashrate) || hashrate <= 0) {
         return {
-            value: fixed(hashrate, 1),
+            value: 0,
             unit: `${unit}/s`,
         };
     }
-    if (hashrate < 1000000) {
-        return {
-            value: fixed(hashrate / 1000),
-            unit: joinUnit ? ` k${unit}/s` : 'k',
-        };
+    const fixed = (val: number, dec = 2) => Number(val.toFixed(val >= 100 ? 1 : dec));
+
+    let tier = 0;
+    let scaled = hashrate;
+    while (tier < HASHRATE_PREFIXES.length - 1) {
+        const dec = tier === 0 ? 1 : 2;
+        if (scaled < 1000 && fixed(scaled, dec) < 1000) {
+            break;
+        }
+        scaled /= 1000;
+        tier++;
     }
-    if (hashrate < 1000000000) {
-        return {
-            value: fixed(hashrate / 1000000),
-            unit: joinUnit ? ` M${unit}/s` : 'M',
-        };
-    }
-    if (hashrate < 1000000000000) {
-        return {
-            value: fixed(hashrate / 1000000000),
-            unit: joinUnit ? ` G${unit}/s` : 'G',
-        };
-    }
-    if (hashrate < 1000000000000000) {
-        return {
-            value: fixed(hashrate / 1000000000000),
-            unit: joinUnit ? ` T${unit}/s` : 'T',
-        };
-    } else {
-        return {
-            value: fixed(hashrate / 1000000000000000),
-            unit: joinUnit ? ` P${unit}/s` : 'P',
-        };
-    }
+
+    const prefix = HASHRATE_PREFIXES[tier];
+    const dec = tier === 0 ? 1 : 2;
+    return {
+        value: fixed(scaled, dec),
+        unit: tier === 0 ? `${unit}/s` : joinUnit ? ` ${prefix}${unit}/s` : prefix,
+    };
 }
 
 export const formatCountdown = (targetDate: string): string => {
@@ -195,22 +211,23 @@ export const fmtTimePartString = (t: TimeParts): string =>
  * Format amount with max 3 characters, no decimals if no space available
  */
 export function formatAmountWithKM(value: number): string {
-    if (value === 0) return '0';
+    if (!Number.isFinite(value) || value === 0) return '0';
 
-    if (value < 1000) {
-        if (value >= 100) return Math.round(value).toString(); // 3 digits, no decimals
-        if (value >= 10) return value.toFixed(1); // 2 digits + 1 decimal = 3 chars
-        return value.toFixed(2); // 1 digit + 2 decimals = 3 chars (0.XX)
-    } else if (value < 1000000) {
-        const kValue = value / 1000;
-        if (kValue >= 100) return `${Math.round(kValue)}k`; // e.g., "123k" = 4 chars, but this is the minimum for 100k+
-        if (kValue >= 10) return `${Math.round(kValue)}k`; // e.g., "12k" = 3 chars
-        return `${kValue.toFixed(1)}k`; // e.g., "1.2k" = 4 chars, but this gives better precision
+    const sign = value < 0 ? '-' : '';
+    const abs = Math.abs(value);
+
+    if (abs < 999.5) {
+        if (abs >= 99.95) return `${sign}${Math.round(abs)}`;
+        if (abs >= 9.995) return `${sign}${abs.toFixed(1)}`;
+        return `${sign}${abs.toFixed(2)}`;
+    } else if (abs < 999_500) {
+        const kValue = abs / 1000;
+        if (kValue >= 9.95) return `${sign}${Math.round(kValue)}k`;
+        return `${sign}${kValue.toFixed(1)}k`;
     } else {
-        const mValue = value / 1000000;
-        if (mValue >= 100) return `${Math.round(mValue)}m`;
-        if (mValue >= 10) return `${Math.round(mValue)}m`;
-        return `${mValue.toFixed(1)}m`;
+        const mValue = abs / 1_000_000;
+        if (mValue >= 9.95) return `${sign}${Math.round(mValue)}m`;
+        return `${sign}${mValue.toFixed(1)}m`;
     }
 }
 

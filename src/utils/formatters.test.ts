@@ -120,6 +120,17 @@ describe('formatters', () => {
                 const result = formatNumber(1_000_000_000, FormatPreset.XTM_COMPACT);
                 expect(result).toMatch(/1/);
             });
+
+            it('does not underflow exact microTari values due to IEEE-754 float scaling', () => {
+                expect(formatNumber(1_130_000, FormatPreset.XTM_COMPACT)).toBe('1.13');
+                expect(formatNumber(1_140_000, FormatPreset.XTM_COMPACT)).toBe('1.14');
+                expect(formatNumber(2_260_000, FormatPreset.XTM_COMPACT)).toBe('2.26');
+                expect(formatNumber(4_560_000, FormatPreset.XTM_COMPACT)).toBe('4.56');
+            });
+
+            it('preserves negative XTM compact values instead of collapsing to zero', () => {
+                expect(formatNumber(-1_500_000, FormatPreset.XTM_COMPACT)).toBe('-1.50');
+            });
         });
 
         describe('XTM_LONG preset', () => {
@@ -143,6 +154,10 @@ describe('formatters', () => {
             it('handles zero without extra decimals', () => {
                 const result = formatNumber(0, FormatPreset.XTM_DECIMALS);
                 expect(result).toBe('0');
+            });
+
+            it('preserves 6 decimal places for negative microTari amounts', () => {
+                expect(formatNumber(-1_234_567, FormatPreset.XTM_DECIMALS)).toBe('-1.234567');
             });
         });
 
@@ -174,6 +189,12 @@ describe('formatters', () => {
             it('handles millions', () => {
                 const result = formatNumber(5_000_000, FormatPreset.COMPACT);
                 expect(result).toMatch(/5|M/i);
+            });
+
+            it('does not truncate non-multiple-of-10000 counts between 10k and 1M', () => {
+                expect(formatNumber(19_999, FormatPreset.COMPACT)).toBe('19.99K');
+                expect(formatNumber(15_500, FormatPreset.COMPACT)).toBe('15.5K');
+                expect(formatNumber(128_900, FormatPreset.COMPACT)).toBe('128.9K');
             });
         });
 
@@ -257,6 +278,16 @@ describe('formatters', () => {
         it('rounds large values to 1 decimal', () => {
             const result = formatHashrate(150);
             expect(result).toEqual({ value: 150, unit: 'G/s' });
+        });
+
+        it('rolls over to the next unit tier when rounding reaches 1000', () => {
+            expect(formatHashrate(999.96)).toEqual({ value: 1, unit: ' kG/s' });
+            expect(formatHashrate(999_960)).toEqual({ value: 1, unit: ' MG/s' });
+        });
+
+        it('clamps negative and non-finite hashrates to zero', () => {
+            expect(formatHashrate(-25)).toEqual({ value: 0, unit: 'G/s' });
+            expect(formatHashrate(Number.NaN)).toEqual({ value: 0, unit: 'G/s' });
         });
     });
 
@@ -362,6 +393,14 @@ describe('formatters', () => {
 
         it('formats hundreds of millions with m suffix', () => {
             expect(formatAmountWithKM(150_000_000)).toBe('150m');
+        });
+
+        it('rolls over cleanly across decimal, k, and m rounding boundaries', () => {
+            expect(formatAmountWithKM(9.996)).toBe('10.0');
+            expect(formatAmountWithKM(99.96)).toBe('100');
+            expect(formatAmountWithKM(999.6)).toBe('1.0k');
+            expect(formatAmountWithKM(9_960)).toBe('10k');
+            expect(formatAmountWithKM(999_600)).toBe('1.0m');
         });
     });
 

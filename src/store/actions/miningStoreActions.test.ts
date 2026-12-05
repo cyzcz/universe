@@ -20,8 +20,29 @@ vi.hoisted(() => {
     });
 });
 
+import { invoke } from '@tauri-apps/api/core';
 import { GpuMinerType, MinerControlsState } from '@app/types/events-payloads';
-import { MiningStoreState } from '@app/store';
+import { MiningModeType } from '@app/types/configs';
+import { AppModule, AppModuleStatus } from '@app/store/types/setup';
+import { useSetupStore } from '@app/store/useSetupStore';
+import { MiningStoreState, useConfigMiningStore, useMiningMetricsStore, useMiningStore } from '@app/store';
+import { setError } from './appStateStoreActions';
+import {
+    checkMiningTime,
+    handleSessionMiningTime,
+    pauseMining,
+    startCpuMining,
+    startGpuMining,
+    startMining,
+    stopCpuMining,
+    stopGpuMining,
+} from './miningStoreActions';
+
+vi.mock('@tauri-apps/api/window', () => ({
+    getCurrentWindow: vi.fn(() => ({ listen: vi.fn(), onCloseRequested: vi.fn() })),
+}));
+vi.mock('./appStateStoreActions.ts', () => ({ setError: vi.fn() }));
+vi.mock('./appStateStoreActions', () => ({ setError: vi.fn() }));
 
 // Create mock stores
 const mockMiningStore = {
@@ -467,6 +488,144 @@ describe('miningStoreActions', () => {
             const isEco = mockConfigMiningStore.getState().getSelectedMiningMode()?.mode_type === 'Eco';
 
             expect(eco_alert_needed && isEco).toBe(true);
+        });
+    });
+
+    describe('real store lifecycle & error recovery regressions', () => {
+        const mockedInvoke = vi.mocked(invoke);
+
+        beforeEach(() => {
+            mockedInvoke.mockReset();
+            mockedInvoke.mockResolvedValue(undefined);
+            useMiningStore.setState({
+                isCpuMiningInitiated: false,
+                isGpuMiningInitiated: false,
+                sessionMiningTime: {},
+                selectedResumeDuration: undefined,
+                userManuallyStopped: false,
+            });
+            useMiningMetricsStore.setState({
+                cpu_mining_status: {
+                    is_mining: false,
+                    hash_rate: 0,
+                    estimated_earnings: 0,
+                    connection: { is_connected: true },
+                },
+                gpu_mining_status: {
+                    is_mining: false,
+                    hash_rate: 0,
+                    estimated_earnings: 0,
+                    is_available: true,
+                },
+            });
+            useConfigMiningStore.setState({
+                cpu_mining_enabled: true,
+                gpu_mining_enabled: true,
+                eco_alert_needed: true,
+                mining_modes: {
+                    Eco: {
+                        mode_name: 'Eco',
+                        mode_type: MiningModeType.Eco,
+                        cpu_usage_percentage: 25,
+                        gpu_usage_percentage: 25,
+                    },
+                },
+                selected_mining_mode: 'Eco',
+            });
+            useSetupStore.setState((prev) => ({
+                ...prev,
+                app_modules: {
+                    ...prev.app_modules,
+                    [AppModule.CpuMining]: {
+                        ...prev.app_modules[AppModule.CpuMining],
+                        status: AppModuleStatus.Initialized,
+                    },
+                    [AppModule.GpuMining]: {
+                        ...prev.app_modules[AppModule.GpuMining],
+                        status: AppModuleStatus.Initialized,
+                    },
+                },
+            }));
+        });
+
+        it('resets startTimestamp when starting a new session after an earlier stopped session', () => {
+            handleSessionMiningTime({ startTimestamp: 1_000 });
+            handleSessionMiningTime({ stopTimestamp: 61_000 });
+            expect(useMiningStore.getState().sessionMiningTime.durationMs).toBe(60_000);
+
+            handleSessionMiningTime({ startTimestamp: 500_000 });
+            expect(useMiningStore.getState().sessionMiningTime.startTimestamp).toBe(500_000);
+            expect(useMiningStore.getState().sessionMiningTime.stopTimestamp).toBeUndefined();
+
+            handleSessionMiningTime({ stopTimestamp: 530_000 });
+            expect(useMiningStore.getState().sessionMiningTime.durationMs).toBe(30_000);
+        });
+
+        it('does not record epoch-since-1970 duration when stopping before any session started', () => {
+            mockedInvoke.mockClear();
+
+            handleSessionMiningTime({ stopTimestamp: 1_765_000_000_000 });
+            expect(useMiningStore.getState().sessionMiningTime.durationMs).toBe(0);
+            expect(mockedInvoke).not.toHaveBeenCalledWith('set_mode_mining_time', expect.anything());
+
+            useMiningStore.setState({ sessionMiningTime: {} });
+            useMiningMetricsStore.setState((prev) => ({
+                ...prev,
+                cpu_mining_status: { ...prev.cpu_mining_status, is_mining: true },
+            }));
+            expect(checkMiningTime()).toBe(0);
+            expect(useMiningStore.getState().sessionMiningTime.durationMs).toBe(0);
+        });
+
+        it('rolls back isCpuMiningInitiated and isGpuMiningInitiated on start/stop invoke failures', async () => {
+            mockedInvoke.mockRejectedValueOnce('cpu binary missing');
+            await startCpuMining();
+            expect(useMiningStore.getState().isCpuMiningInitiated).toBe(false);
+
+            mockedInvoke.mockResolvedValueOnce(undefined);
+            await startCpuMining();
+            expect(useMiningStore.getState().isCpuMiningInitiated).toBe(true);
+
+            mockedInvoke.mockRejectedValueOnce('failed to stop cpu miner');
+            await stopCpuMining();
+            expect(useMiningStore.getState().isCpuMiningInitiated).toBe(true);
+
+            mockedInvoke.mockRejectedValueOnce('gpu binary missing');
+            await startGpuMining();
+            expect(useMiningStore.getState().isGpuMiningInitiated).toBe(false);
+
+            mockedInvoke.mockResolvedValueOnce(undefined);
+            await startGpuMining();
+            expect(useMiningStore.getState().isGpuMiningInitiated).toBe(true);
+
+            mockedInvoke.mockRejectedValueOnce('failed to stop gpu miner');
+            await stopGpuMining();
+            expect(useMiningStore.getState().isGpuMiningInitiated).toBe(true);
+        });
+
+        it('does not start a phantom session timer when all enabled miners fail to start', async () => {
+            mockedInvoke.mockRejectedValue('miner failed');
+            await startMining();
+            expect(useMiningStore.getState().sessionMiningTime.startTimestamp).toBeUndefined();
+        });
+
+        it('awaits scheduler registration and miner stop in pauseMining and surfaces errors', async () => {
+            useMiningStore.setState({ isCpuMiningInitiated: true, isGpuMiningInitiated: false });
+            let stopFinished = false;
+            mockedInvoke.mockImplementation(async (cmd: string) => {
+                if (cmd === 'stop_cpu_mining') {
+                    await Promise.resolve();
+                    stopFinished = true;
+                }
+            });
+
+            await pauseMining(2);
+            expect(stopFinished).toBe(true);
+            expect(useMiningStore.getState().selectedResumeDuration?.durationHours).toBe(2);
+
+            mockedInvoke.mockRejectedValueOnce('scheduler unavailable');
+            await pauseMining(4);
+            expect(setError).toHaveBeenCalledWith('scheduler unavailable');
         });
     });
 });

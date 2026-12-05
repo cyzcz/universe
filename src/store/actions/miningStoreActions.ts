@@ -54,6 +54,7 @@ export const startCpuMining = async () => {
         await invoke('start_cpu_mining', {});
         console.info('CPU Mining started.');
     } catch (e) {
+        useMiningStore.setState({ isCpuMiningInitiated: false });
         console.error('Failed to start CPU mining: ', e);
         setError(e as string);
     }
@@ -69,6 +70,7 @@ export const startGpuMining = async () => {
         await invoke('start_gpu_mining', {});
         console.info('GPU Mining started.');
     } catch (e) {
+        useMiningStore.setState({ isGpuMiningInitiated: false });
         console.error('Failed to start GPU mining: ', e);
         setError(e as string);
     }
@@ -82,6 +84,7 @@ export const stopCpuMining = async () => {
         await invoke('stop_cpu_mining', {});
         console.info('CPU Mining stopped.');
     } catch (e) {
+        useMiningStore.setState({ isCpuMiningInitiated: true });
         console.error('Failed to stop CPU mining: ', e);
         setError(e as string);
     }
@@ -95,6 +98,7 @@ export const stopGpuMining = async () => {
         await invoke('stop_gpu_mining', {});
         console.info('GPU Mining stopped.');
     } catch (e) {
+        useMiningStore.setState({ isGpuMiningInitiated: true });
         console.error('Failed to stop GPU mining: ', e);
         setError(e as string);
     }
@@ -134,7 +138,9 @@ export const startMining = async () => {
     try {
         await startCpuMining();
         await startGpuMining();
-        handleStartSideEffects();
+        if (useMiningStore.getState().isCpuMiningInitiated || useMiningStore.getState().isGpuMiningInitiated) {
+            handleStartSideEffects();
+        }
     } catch (e) {
         console.error('Failed to start mining: ', e);
         setError(e as string);
@@ -156,16 +162,18 @@ export const stopMining = async () => {
 };
 
 export const pauseMining = async (duration: number) => {
-    invoke('add_scheduler_event', {
-        eventId: 'pause_mining',
-        eventTime: { In: { time_value: duration, time_unit: TimeUnit.Hours } },
-        eventType: 'ResumeMining',
-    })
-        .then(() => {
-            stopMining();
-            setResumeDuration({ durationHours: duration, timeStamp: Date.now() });
-        })
-        .catch((e) => console.error(e));
+    try {
+        await invoke('add_scheduler_event', {
+            eventId: 'pause_mining',
+            eventTime: { In: { time_value: duration, time_unit: TimeUnit.Hours } },
+            eventType: 'ResumeMining',
+        });
+        await stopMining();
+        setResumeDuration({ durationHours: duration, timeStamp: Date.now() });
+    } catch (e) {
+        console.error(e);
+        setError(e as string);
+    }
 };
 
 export const setResumeDuration = (selectedResumeDuration: ResumeMiningTime | undefined) => {
@@ -216,7 +224,13 @@ export const switchSelectedMiner = async (newGpuMiner: GpuMinerType) => {
 export const handleSessionMiningTime = ({ startTimestamp, stopTimestamp }: SessionMiningTime) => {
     const current = useMiningStore.getState().sessionMiningTime;
     if (stopTimestamp) {
-        const diff = (stopTimestamp || 0) - (current.startTimestamp || 0);
+        if (!current.startTimestamp) {
+            useMiningStore.setState({
+                sessionMiningTime: { ...current, stopTimestamp, durationMs: 0 },
+            });
+            return;
+        }
+        const diff = Math.max(0, stopTimestamp - current.startTimestamp);
         const diffSeconds = Number((diff / 1000).toFixed());
 
         handleEcoAlertCheck(diffSeconds);
@@ -226,8 +240,8 @@ export const handleSessionMiningTime = ({ startTimestamp, stopTimestamp }: Sessi
         });
     }
 
-    if (startTimestamp && !current.startTimestamp) {
-        useMiningStore.setState({ sessionMiningTime: { ...current, startTimestamp } });
+    if (startTimestamp && (!current.startTimestamp || current.stopTimestamp !== undefined)) {
+        useMiningStore.setState({ sessionMiningTime: { startTimestamp } });
     }
 };
 
@@ -245,7 +259,7 @@ export const checkMiningTime = () => {
         stopTimestamp = now;
     }
 
-    const diff = (stopTimestamp || 0) - (current.startTimestamp || 0);
+    const diff = current.startTimestamp && stopTimestamp ? Math.max(0, stopTimestamp - current.startTimestamp) : 0;
     useMiningStore.setState({ sessionMiningTime: { ...current, durationMs: diff } });
     return diff;
 };

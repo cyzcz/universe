@@ -48,6 +48,13 @@ describe('formatSecondsToMmSs', () => {
         it('handles negative floating point gracefully', () => {
             expect(formatSecondsToMmSs(59.999)).toBe('00:59');
         });
+
+        it('clamps negative and non-finite inputs to 00:00', () => {
+            expect(formatSecondsToMmSs(-5)).toBe('00:00');
+            expect(formatSecondsToMmSs(-0.1)).toBe('00:00');
+            expect(formatSecondsToMmSs(Number.NaN)).toBe('00:00');
+            expect(formatSecondsToMmSs(Number.NEGATIVE_INFINITY)).toBe('00:00');
+        });
     });
 
     describe('padding', () => {

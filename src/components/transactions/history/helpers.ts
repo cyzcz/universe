@@ -3,17 +3,26 @@ import { DisplayedTransaction } from '@app/types/app-status';
 import { TransactionType } from '../types';
 import { useConfigUIStore } from '@app/store';
 
+const EXPLICIT_TIMEZONE_RE = /[zZ]$|[+-]\d{2}:?\d{2}$/;
+
 /**
  * Formats the blockchain timestamp from DisplayedTransaction into a readable format
- * @param timeString - ISO 8601 date string (e.g., "2025-05-13T05:25:43")
- * @returns Formatted date string (e.g., "May 13, 05:25")
+ * @param timeString - ISO 8601 / RFC 3339 date string (e.g., "2025-05-13T05:25:43" or "2025-05-13T05:25:43+00:00")
+ * @returns Formatted date string (e.g., "May 13, 05:25"), or "-" if invalid
  */
 export const formatEffectiveDate = (timeString: string): string => {
+    const trimmed = timeString?.trim();
+    if (!trimmed) return '-';
+
     const appLanguage = useConfigUIStore.getState().application_language;
     const systemLang = useConfigUIStore.getState().should_always_use_system_language;
-    const isUTC = timeString?.endsWith(`Z`);
-    const timestamp = `${timeString}${isUTC ? '' : 'Z'}`;
+    const hasExplicitTimezone = EXPLICIT_TIMEZONE_RE.test(trimmed);
+    const timestamp = `${trimmed}${hasExplicitTimezone ? '' : 'Z'}`;
     const date = new Date(timestamp);
+
+    if (Number.isNaN(date.getTime())) {
+        return '-';
+    }
 
     const locale = systemLang ? undefined : appLanguage;
 
@@ -54,9 +63,10 @@ export const resolveTransactionTitle = (transaction: DisplayedTransaction): stri
         return `${i18n.t('sidebar:block')} #${transaction.blockchain.block_height}`;
     }
 
-    // If there's a message/memo, return it
-    if (transaction.message && !transaction.message.includes('<No message>')) {
-        return transaction.message;
+    // If there's a non-blank message/memo, return it
+    const trimmedMessage = transaction.message?.trim();
+    if (trimmedMessage && !trimmedMessage.includes('<No message>')) {
+        return trimmedMessage;
     }
 
     // Default to transaction type

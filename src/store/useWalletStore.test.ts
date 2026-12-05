@@ -171,6 +171,15 @@ describe('useWalletStore', () => {
             useWalletStore.setState({ selectedTransactionId: null });
             expect(useWalletStore.getState().selectedTransactionId).toBeNull();
         });
+
+        it('selectedTransaction resolves a transaction whose numeric id is 0', () => {
+            const zeroTx = { id: 0, amount: 500_000 } as unknown as DisplayedTransaction;
+            useWalletStore.setState({
+                wallet_transactions: [zeroTx],
+                selectedTransactionId: 0,
+            });
+            expect(useWalletStore.getState().selectedTransaction()).toBe(zeroTx);
+        });
     });
 
     describe('pin lock state', () => {
